@@ -5,6 +5,7 @@ import { Job, ActiveJob, DatabaseError } from '../types/index';
 export class MongoDBConnector {
   private client: MongoClient | null = null;
   private db: Db | null = null;
+  private threespeakDb: Db | null = null;
   private connected: boolean = false;
   private connectionString: string = '';
   private static instance: MongoDBConnector | null = null;
@@ -47,14 +48,17 @@ export class MongoDBConnector {
 
       await this.client.connect();
       this.db = this.client.db(dbName);
+      this.threespeakDb = this.client.db('threespeak');
       this.connected = true;
       
       logger.info(`Successfully connected to MongoDB database: ${dbName}`);
+      logger.info(`Successfully connected to threespeak database for video healing`);
     } catch (error) {
       logger.error('Failed to connect to MongoDB', error);
       // Don't throw error, allow graceful degradation
       this.client = null;
       this.db = null;
+      this.threespeakDb = null;
       this.connected = false;
     }
   }
@@ -68,6 +72,7 @@ export class MongoDBConnector {
       this.client = null;
       this.connected = false;
       this.db = null;
+      this.threespeakDb = null;
       logger.info('Disconnected from MongoDB');
     }
   }
@@ -242,6 +247,25 @@ export class MongoDBConnector {
   }
 
   /**
+   * Get count of completed jobs
+   */
+  async getCompletedJobsCount(): Promise<number> {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.warn('MongoDB not connected, cannot get completed jobs count');
+        return 0;
+      }
+
+      const collection = this.db.collection('jobs');
+      const count = await collection.countDocuments({ status: 'complete' });
+      return count;
+    } catch (error) {
+      logger.error('Error counting completed jobs:', error);
+      return 0;
+    }
+  }
+
+  /**
    * Get recently completed jobs
    */
   async getCompletedJobs(limit: number = 20, offset: number = 0): Promise<Job[]> {
@@ -261,7 +285,7 @@ export class MongoDBConnector {
 
       return jobs.map((job: any) => ({
         ...job,
-        id: job._id?.toString() || job.id
+        id: job.id || job._id?.toString()
       }));
     } catch (error) {
       logger.error('Error fetching completed jobs, using demo data:', error);
@@ -651,6 +675,235 @@ export class MongoDBConnector {
   }
 
   /**
+   * Get online cluster nodes (last seen within 5 minutes, including banned status)
+   */
+  async getOnlineClusterNodes() {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.warn('MongoDB not connected, cannot fetch online cluster nodes');
+        return [];
+      }
+
+      const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+      const nodesCollection = this.db.collection('cluster_nodes');
+      
+      const onlineNodes = await nodesCollection
+        .find({
+          last_seen: { $gte: fiveMinutesAgo }
+        })
+        .sort({ last_seen: -1 })
+        .toArray();
+
+      return onlineNodes.map(node => ({
+        didKey: node.id,
+        nodeName: node.name,
+        hiveAccount: node.cryptoAccounts?.hive || null,
+        peerId: node.peer_id,
+        lastSeen: node.last_seen,
+        firstSeen: node.first_seen,
+        banned: node.banned || false
+      }));
+    } catch (error) {
+      logger.error('Error getting online cluster nodes:', error);
+      return [];
+    }
+  }
+
+  /**
+   * Get encoder performance metrics (last 24 hours)
+   */
+  async getPerformanceMetrics() {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.warn('MongoDB not connected, cannot calculate performance metrics');
+        return {
+          score: 0,
+          timeScore: 0,
+          failureScore: 0,
+          onlineScore: 0,
+          avgEncodingTime: 0,
+          failureRate: 0,
+          onlineCount: 0
+        };
+      }
+
+      const collection = this.db.collection('jobs');
+      const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+      // Get completed and failed jobs from last 24 hours
+      const jobs = await collection
+        .find({
+          created_at: { $gte: oneDayAgo },
+          status: { $in: ['complete', 'failed'] }
+        })
+        .toArray();
+
+      if (jobs.length === 0) {
+        // No jobs in last 24 hours, return neutral score
+        const onlineNodes = await this.getOnlineClusterNodes();
+        const onlineCount = onlineNodes.filter(n => !n.banned).length;
+        const onlineScore = Math.min(100, (onlineCount / 7) * 100);
+        
+        return {
+          score: onlineScore * 0.2, // Only online score applies
+          timeScore: 100, // No jobs = perfect time score
+          failureScore: 100, // No jobs = perfect failure score
+          onlineScore: onlineScore,
+          avgEncodingTime: 0,
+          failureRate: 0,
+          onlineCount: onlineCount
+        };
+      }
+
+      // Calculate average encoding time for completed jobs
+      const completedJobs = jobs.filter(j => j.status === 'complete');
+      let totalEncodingTime = 0;
+      let countWithTime = 0;
+
+      for (const job of completedJobs) {
+        if (job.completed_at && job.assigned_date) {
+          const encodingTime = (new Date(job.completed_at).getTime() - new Date(job.assigned_date).getTime()) / 1000;
+          totalEncodingTime += encodingTime;
+          countWithTime++;
+        }
+      }
+
+      const avgEncodingTime = countWithTime > 0 ? totalEncodingTime / countWithTime : 0;
+
+      // Calculate time score (target: 600 seconds = 10 minutes)
+      // Under 600s = 100%, linear decrease above 600s
+      const targetTime = 600;
+      let timeScore = 100;
+      if (avgEncodingTime > 0) {
+        timeScore = Math.max(0, Math.min(100, (1 - (avgEncodingTime - targetTime) / targetTime) * 100));
+        if (avgEncodingTime <= targetTime) {
+          timeScore = 100;
+        }
+      }
+
+      // Calculate failure rate and score
+      const failedJobs = jobs.filter(j => j.status === 'failed');
+      const failureRate = jobs.length > 0 ? (failedJobs.length / jobs.length) * 100 : 0;
+      const failureScore = Math.max(0, 100 - failureRate);
+
+      // Get online encoder count
+      const onlineNodes = await this.getOnlineClusterNodes();
+      const onlineCount = onlineNodes.filter(n => !n.banned).length;
+      const onlineScore = Math.min(100, (onlineCount / 7) * 100);
+
+      // Calculate weighted score
+      // Time: 50%, Failures: 30%, Online count: 20%
+      const score = (timeScore * 0.5) + (failureScore * 0.3) + (onlineScore * 0.2);
+
+      return {
+        score: Math.round(score * 10) / 10,
+        timeScore: Math.round(timeScore * 10) / 10,
+        failureScore: Math.round(failureScore * 10) / 10,
+        onlineScore: Math.round(onlineScore * 10) / 10,
+        avgEncodingTime: Math.round(avgEncodingTime),
+        failureRate: Math.round(failureRate * 10) / 10,
+        onlineCount: onlineCount
+      };
+    } catch (error) {
+      logger.error('Error calculating performance metrics:', error);
+      return {
+        score: 0,
+        timeScore: 0,
+        failureScore: 0,
+        onlineScore: 0,
+        avgEncodingTime: 0,
+        failureRate: 0,
+        onlineCount: 0
+      };
+    }
+  }
+
+  /**
+   * Get gateway health score based on forced videos (last 20 jobs)
+   */
+  async getGatewayHealthScore() {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.warn('MongoDB not connected, cannot calculate gateway health score');
+        return {
+          score: 0,
+          forcedCount: 0,
+          totalChecked: 0
+        };
+      }
+
+      const collection = this.db.collection('jobs');
+      
+      // Get last 20 completed jobs
+      const jobs = await collection
+        .find({ status: 'complete' })
+        .sort({ completed_at: -1 })
+        .limit(20)
+        .toArray();
+
+      if (jobs.length === 0) {
+        return {
+          score: 100,
+          forcedCount: 0,
+          totalChecked: 0
+        };
+      }
+
+      // Count forced videos
+      const forcedCount = jobs.filter(job => 
+        job.result?.message?.includes('Force processed')
+      ).length;
+
+      // Calculate score: 100% (no forced) to 20% (all forced)
+      // Linear scale: score = 100 - ((forcedCount / totalChecked) * 80)
+      const score = 100 - ((forcedCount / jobs.length) * 80);
+
+      return {
+        score: Math.round(score * 10) / 10,
+        forcedCount: forcedCount,
+        totalChecked: jobs.length
+      };
+    } catch (error) {
+      logger.error('Error calculating gateway health score:', error);
+      return {
+        score: 0,
+        forcedCount: 0,
+        totalChecked: 0
+      };
+    }
+  }
+
+  /**
+   * Update encoder banned status in cluster_nodes collection
+   */
+  async updateEncoderBannedStatus(didKey: string, banned: boolean): Promise<boolean> {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.error('MongoDB not connected, cannot update encoder banned status');
+        throw new Error('MongoDB connection not available');
+      }
+
+      const nodesCollection = this.db.collection('cluster_nodes');
+      
+      const result = await nodesCollection.updateOne(
+        { id: didKey },
+        { $set: { banned: banned } }
+      );
+
+      if (result.matchedCount === 0) {
+        logger.warn(`Encoder with DID ${didKey} not found in cluster_nodes`);
+        return false;
+      }
+
+      logger.info(`Updated banned status for encoder ${didKey} to ${banned}`);
+      return true;
+    } catch (error) {
+      logger.error('Error updating encoder banned status:', error);
+      throw error;
+    }
+  }
+
+  /**
    * Health check for MongoDB connection
    */
   async healthCheck(): Promise<boolean> {
@@ -805,7 +1058,8 @@ export class MongoDBConnector {
   // ============================================================
 
   /**
-   * List available jobs for Aid system (pending jobs only)
+   * List available jobs for Aid system (pending, assigned, and queued jobs)
+   * Updated Feb 2026: Now includes assigned jobs to support main gateway auto-assignment
    */
   async listAvailableJobsForAid(): Promise<Job[]> {
     try {
@@ -817,8 +1071,7 @@ export class MongoDBConnector {
       const collection = this.db.collection('jobs');
       const jobs = await collection
         .find({ 
-          status: 'pending',
-          assigned_to: { $exists: false }
+          status: { $in: ['pending', 'assigned', 'queued'] }
         })
         .sort({ created_at: 1 }) // Oldest first (FIFO)
         .toArray();
@@ -874,6 +1127,32 @@ export class MongoDBConnector {
     } catch (error) {
       logger.error(`Failed to claim job ${jobId} for Aid`, error);
       throw new DatabaseError('Failed to claim job', error as Error);
+    }
+  }
+
+  /**
+   * Get job details for Aid system (including ownership verification)
+   */
+  async getJobForAid(jobId: string, encoderDid: string): Promise<Job | null> {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.warn('MongoDB not connected for Aid getJob');
+        return null;
+      }
+
+      const collection = this.db.collection('jobs');
+      const jobDoc = await collection.findOne({ id: jobId });
+
+      if (!jobDoc) {
+        logger.warn(`Job ${jobId} not found`);
+        return null;
+      }
+
+      logger.debug(`Job ${jobId} retrieved for ${encoderDid} (owned: ${jobDoc.assigned_to === encoderDid})`);
+      return this.mapJobDocument(jobDoc);
+    } catch (error) {
+      logger.error(`Failed to get job ${jobId} for Aid`, error);
+      throw new DatabaseError('Failed to get job', error as Error);
     }
   }
 
@@ -1075,6 +1354,147 @@ export class MongoDBConnector {
   }
 
   /**
+   * Get embed jobs (direct encoding) with video metadata
+   * @param limit Number of jobs to return (default 30)
+   */
+  async getEmbedJobs(limit: number = 30) {
+    try {
+      if (!this.client) {
+        throw new Error('Not connected to MongoDB');
+      }
+
+      const threespeakDb = this.client.db('threespeak');
+      const embedJobsCollection = threespeakDb.collection('embed-jobs');
+      const embedVideoCollection = threespeakDb.collection('embed-video');
+
+      // Get last N jobs, sorted by creation date descending
+      const jobs = await embedJobsCollection
+        .find({})
+        .sort({ createdAt: -1 })
+        .limit(limit)
+        .toArray();
+
+      // Enrich with video metadata
+      const enrichedJobs = await Promise.all(
+        jobs.map(async (job) => {
+          const video = await embedVideoCollection.findOne({
+            owner: job.owner,
+            permlink: job.permlink
+          });
+
+          return {
+            ...job,
+            _id: job._id?.toString(),
+            video: video ? {
+              ...video,
+              _id: video._id?.toString()
+            } : null
+          };
+        })
+      );
+
+      return enrichedJobs;
+    } catch (error) {
+      logger.error('Failed to fetch embed jobs', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get embed job statistics
+   */
+  async getEmbedJobStats() {
+    try {
+      if (!this.client) {
+        throw new Error('Not connected to MongoDB');
+      }
+
+      const threespeakDb = this.client.db('threespeak');
+      const embedJobsCollection = threespeakDb.collection('embed-jobs');
+
+      // Get today's date at midnight
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+
+      const [
+        totalToday,
+        completedToday,
+        failedToday,
+        encoderDistribution,
+        avgEncodingTime
+      ] = await Promise.all([
+        // Total jobs today
+        embedJobsCollection.countDocuments({
+          createdAt: { $gte: today }
+        }),
+
+        // Completed jobs today
+        embedJobsCollection.countDocuments({
+          createdAt: { $gte: today },
+          status: 'completed'
+        }),
+
+        // Failed jobs today
+        embedJobsCollection.countDocuments({
+          createdAt: { $gte: today },
+          status: 'failed'
+        }),
+
+        // Jobs per encoder
+        embedJobsCollection.aggregate([
+          {
+            $group: {
+              _id: '$assignedWorker',
+              count: { $sum: 1 }
+            }
+          },
+          {
+            $sort: { count: -1 }
+          }
+        ]).toArray(),
+
+        // Average encoding time (for completed jobs)
+        embedJobsCollection.aggregate([
+          {
+            $match: {
+              status: 'completed',
+              assignedAt: { $exists: true },
+              webhookReceivedAt: { $exists: true }
+            }
+          },
+          {
+            $project: {
+              duration: {
+                $subtract: ['$webhookReceivedAt', '$assignedAt']
+              }
+            }
+          },
+          {
+            $group: {
+              _id: null,
+              avgDuration: { $avg: '$duration' }
+            }
+          }
+        ]).toArray()
+      ]);
+
+      return {
+        totalToday,
+        completedToday,
+        failedToday,
+        encoderDistribution: encoderDistribution.map(e => ({
+          encoder: e._id,
+          count: e.count
+        })),
+        avgEncodingTimeMs: avgEncodingTime[0]?.avgDuration || 0
+      };
+    } catch (error) {
+      logger.error('Failed to fetch embed job stats', error);
+      throw error;
+    }
+  }
+
+  /**
    * Map MongoDB document to Job interface
    */
   private mapJobDocument(doc: any): Job {
@@ -1105,5 +1525,237 @@ export class MongoDBConnector {
       error_message: doc.error_message,
       encoding_time: doc.encoding_time
     };
+  }
+
+  /**
+   * ==========================================
+   * THREESPEAK DATABASE - VIDEO HEALING METHODS
+   * ==========================================
+   */
+
+  /**
+   * Update video entry in threespeak database with the encoded result
+   * Sets status to "published" and adds video_v2 field
+   * CRITICAL SAFETY: Only updates videos created in last 24 hours to avoid touching legacy S3 videos
+   */
+  async updateVideoEntry(
+    owner: string,
+    permlink: string,
+    cid: string
+  ): Promise<boolean> {
+    try {
+      if (!this.client || !this.connected || !this.threespeakDb) {
+        logger.warn('MongoDB threespeak database not connected for updateVideoEntry');
+        return false;
+      }
+
+      const videosCollection = this.threespeakDb.collection('videos');
+      const video_v2 = `ipfs://${cid}/manifest.m3u8`;
+      const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+      // First, fetch the video to check publish_type
+      const video = await videosCollection.findOne({
+        owner,
+        permlink,
+        created: { $gte: oneDayAgo }
+      });
+
+      if (!video) {
+        logger.warn(`Video entry not found for ${owner}/${permlink}`);
+        return false;
+      }
+
+      // Determine what to update based on publish_type
+      const updateFields: any = { video_v2 };
+      
+      // Only set status to 'published' if publish_type is 'publish' or missing/undefined
+      // For 'scheduled' videos, leave status alone - scheduler will handle it
+      // Default to 'publish' behavior for safety (most videos are immediate publish)
+      const publishType = video.publish_type || 'publish';
+      if (publishType === 'publish') {
+        updateFields.status = 'published';
+      }
+
+      const updateResult = await videosCollection.updateOne(
+        { 
+          owner,
+          permlink,
+          created: { $gte: oneDayAgo } // SAFETY: Only videos created in last 24 hours
+        },
+        { 
+          $set: updateFields
+        }
+      );
+
+      if (updateResult.modifiedCount === 0) {
+        logger.info(`Video entry ${owner}/${permlink} already up to date`);
+        return true;
+      }
+
+      const statusMsg = video.publish_type === 'publish' 
+        ? 'set status to published and added'
+        : 'added (scheduled video, status unchanged)';
+      logger.info(`Updated video entry ${owner}/${permlink}: ${statusMsg} video_v2: ${video_v2}`);
+      return true;
+    } catch (error) {
+      logger.error(`Failed to update video entry ${owner}/${permlink}`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Heal stuck jobs that have result CID but wrong status
+   * Returns count of jobs healed
+   */
+  async healStuckJobs(hoursBack: number = 1): Promise<{ healed: Job[], count: number }> {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.warn('MongoDB not connected for healStuckJobs');
+        return { healed: [], count: 0 };
+      }
+
+      const collection = this.db.collection('jobs');
+      const cutoffTime = new Date(Date.now() - hoursBack * 60 * 60 * 1000);
+
+      // Find jobs with CID but not marked complete
+      const stuckJobs = await collection
+        .find({
+          created_at: { $gte: cutoffTime },
+          'result.cid': { $exists: true },
+          $or: [
+            { status: { $ne: 'complete' } },
+            { completed_at: { $exists: false } },
+            { completed_at: null }
+          ]
+        })
+        .toArray();
+
+      if (stuckJobs.length === 0) {
+        return { healed: [], count: 0 };
+      }
+
+      logger.warn(`Found ${stuckJobs.length} stuck jobs with CID results`);
+
+      const healedJobs: Job[] = [];
+      const now = new Date();
+
+      for (const job of stuckJobs) {
+        try {
+          const updateFields: any = {
+            status: 'complete'
+          };
+
+          // Add completed_at if missing
+          if (!job.completed_at) {
+            updateFields.completed_at = now;
+          }
+
+          const result = await collection.updateOne(
+            { _id: job._id },
+            { $set: updateFields }
+          );
+
+          if (result.modifiedCount > 0) {
+            healedJobs.push(job as unknown as Job);
+            logger.info(`✓ Healed stuck job: ${job.id} (was: ${job.status})`);
+          }
+        } catch (error) {
+          logger.error(`Failed to heal job ${job.id}`, error);
+        }
+      }
+
+      logger.info(`Job healing complete: ${healedJobs.length}/${stuckJobs.length} jobs healed`);
+      return { healed: healedJobs, count: healedJobs.length };
+    } catch (error) {
+      logger.error('Error healing stuck jobs', error);
+      return { healed: [], count: 0 };
+    }
+  }
+
+  /**
+   * Get recently completed jobs (last N hours) for healer verification
+   */
+  async getRecentlyCompletedJobs(hoursBack: number = 1): Promise<Job[]> {
+    try {
+      if (!this.client || !this.connected || !this.db) {
+        logger.warn('MongoDB not connected for getRecentlyCompletedJobs');
+        return [];
+      }
+
+      const collection = this.db.collection('jobs');
+      const cutoffTime = new Date(Date.now() - hoursBack * 60 * 60 * 1000);
+
+      const jobs = await collection
+        .find({
+          status: 'complete',
+          completed_at: { $gte: cutoffTime },
+          'result.cid': { $exists: true } // Only jobs with results
+        })
+        .sort({ completed_at: -1 })
+        .toArray();
+
+      return jobs as unknown as Job[];
+    } catch (error) {
+      logger.error('Error fetching recently completed jobs', error);
+      return [];
+    }
+  }
+
+  /**
+   * Check if video entry needs healing (published but missing video_v2)
+   * CRITICAL SAFETY: Only heals videos created in last 24 hours to avoid touching legacy S3 videos
+   */
+  async checkVideoNeedsHealing(owner: string, permlink: string): Promise<boolean> {
+    try {
+      if (!this.client || !this.connected || !this.threespeakDb) {
+        logger.warn('MongoDB threespeak database not connected for checkVideoNeedsHealing');
+        return false;
+      }
+
+      const videosCollection = this.threespeakDb.collection('videos');
+      const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      
+      const video = await videosCollection.findOne({
+        owner,
+        permlink,
+        created: { $gte: oneDayAgo }, // SAFETY: Only videos created in last 24 hours
+        $or: [
+          { status: { $in: ['encoding_ipfs', 'encoding', 'queued_encode', 'processing'] } }, // Job complete but video stuck in encoding
+          { // OR published but missing video_v2
+            status: 'published',
+            $or: [
+              { video_v2: { $exists: false } },
+              { video_v2: null },
+              { video_v2: '' }
+            ]
+          }
+        ]
+      });
+
+      return video !== null;
+    } catch (error) {
+      logger.error(`Error checking if video ${owner}/${permlink} needs healing`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Get video entry for debugging/testing
+   */
+  async getVideoEntry(owner: string, permlink: string): Promise<any | null> {
+    try {
+      if (!this.client || !this.connected || !this.threespeakDb) {
+        logger.warn('MongoDB threespeak database not connected for getVideoEntry');
+        return null;
+      }
+
+      const videosCollection = this.threespeakDb.collection('videos');
+      const video = await videosCollection.findOne({ owner, permlink });
+      
+      return video;
+    } catch (error) {
+      logger.error(`Error getting video entry ${owner}/${permlink}`, error);
+      return null;
+    }
   }
 }

@@ -8,6 +8,7 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TablePagination,
   Chip,
   LinearProgress,
   Alert,
@@ -17,6 +18,7 @@ import {
   TextField,
   InputAdornment,
   Tooltip,
+  Link
 } from '@mui/material';
 import {
   CheckCircle,
@@ -79,7 +81,8 @@ export function Jobs() {
   const [activePage, setActivePage] = useState(0);
   const [activeRowsPerPage, setActiveRowsPerPage] = useState(10);
   const [completedPage, setCompletedPage] = useState(0);
-  const [completedRowsPerPage, setCompletedRowsPerPage] = useState(10);
+  const [completedRowsPerPage, setCompletedRowsPerPage] = useState(25);
+  const [totalCompletedJobs, setTotalCompletedJobs] = useState(0);
 
   // Available Jobs Pagination
   const handleAvailablePageChange = (_event: unknown, newPage: number) => {
@@ -121,11 +124,7 @@ export function Jobs() {
     setCompletedPage(0);
   };
 
-  const paginatedCompletedJobs = completedJobs.slice(
-    completedPage * completedRowsPerPage,
-    completedPage * completedRowsPerPage + completedRowsPerPage
-  );
-
+  const paginatedCompletedJobs = completedJobs;
   // Format file size
   const formatFileSize = (bytes: number): string => {
     if (bytes === 0) return '0 B';
@@ -170,7 +169,7 @@ export function Jobs() {
       const endpoints = [
         '/api/jobs/available',
         '/api/jobs/active',
-        '/api/jobs/completed?limit=100'
+        `/api/jobs/completed?page=${completedPage + 1}&limit=${completedRowsPerPage}`
       ];
 
       const responses = await Promise.all(
@@ -183,7 +182,10 @@ export function Jobs() {
 
       if (data[0].success) setAvailableJobs(data[0].data || []);
       if (data[1].success) setActiveJobs(data[1].data || []);
-      if (data[2].success) setCompletedJobs(data[2].data || []);
+      if (data[2].success) {
+        setCompletedJobs(data[2].data || []);
+        setTotalCompletedJobs(data[2].pagination?.total || 0);
+      }
 
     } catch (error) {
       console.error('Error fetching jobs:', error);
@@ -210,7 +212,7 @@ export function Jobs() {
     }
 
     return () => intervals.forEach(interval => clearInterval(interval));
-  }, [tabValue]);
+  }, [tabValue, completedPage, completedRowsPerPage]);
 
   // Calculate metrics
   const totalJobsToday = completedJobs.filter(job => {
@@ -832,26 +834,28 @@ export function Jobs() {
                   const isForced = job.result?.message?.includes('Force processed');
                   const totalDur = job.totalDuration || 0;
                   const durColor = totalDur < 300 ? 'success' : totalDur < 1800 ? 'warning' : 'error';
+                  const videoOwner = job.metadata?.video_owner || job.owner;
+                  const videoPermlink = job.metadata?.video_permlink || job.permlink;
                   
                   return (
                     <TableRow key={job.id}>
                       <TableCell sx={{ fontSize: { xs: '0.75rem', sm: '0.875rem' } }}>
-                        <a
-                          href={`https://3speak.tv/watch?v=${job.metadata?.video_owner || job.owner}/${job.metadata?.video_permlink || job.permlink}`}
+                        <Link
+                          href={`https://3speak.tv/watch?v=${videoOwner}/${videoPermlink}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          style={{ color: '#4C55F2', textDecoration: 'none' }}
+                          sx={{ textDecoration: 'none', color: '#4C55F2', '&:hover': { textDecoration: 'underline' } }}
                         >
-                          {job.metadata?.video_owner || job.owner}/{job.metadata?.video_permlink || job.permlink}
-                        </a>
+                          {videoOwner}/{videoPermlink}
+                        </Link>
                       </TableCell>
                       <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>
                         {job.encoderInfo && job.encoderInfo.hiveAccount ? (
-                          <a
+                          <Link
                             href={`https://ecency.com/@${job.encoderInfo.hiveAccount}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            style={{ textDecoration: 'none', display: 'flex', alignItems: 'center', gap: '8px' }}
+                            sx={{ textDecoration: 'none', display: 'flex', alignItems: 'center', gap: 1 }}
                           >
                             <Box
                               component="img"
@@ -889,7 +893,7 @@ export function Jobs() {
                             <Typography variant="caption" sx={{ color: 'text.primary' }}>
                               {job.encoderInfo.nodeName}
                             </Typography>
-                          </a>
+                          </Link>
                         ) : (
                           <Typography variant="caption">
                             {job.encoderInfo?.nodeName || (job.assigned_to ? job.assigned_to.substring(0, 20) + '...' : 'N/A')}
@@ -925,12 +929,12 @@ export function Jobs() {
           </TableContainer>
           <TablePagination
             component="div"
-            count={completedJobs.length}
+            count={totalCompletedJobs}
             page={completedPage}
             onPageChange={handleCompletedPageChange}
             rowsPerPage={completedRowsPerPage}
             onRowsPerPageChange={handleCompletedRowsPerPageChange}
-            rowsPerPageOptions={[10, 25, 50, 100]}
+            rowsPerPageOptions={[25, 50, 100]}
             sx={{
               borderTop: '1px solid rgba(76, 85, 242, 0.1)',
               '.MuiTablePagination-toolbar': {

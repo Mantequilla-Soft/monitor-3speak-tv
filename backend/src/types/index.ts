@@ -162,6 +162,11 @@ export interface EncoderStats {
   total_encoding_time: number;
 }
 
+export interface VideoEntry {
+  status: string;
+  publishDate?: Date;
+}
+
 // API Response types
 export interface ApiResponse<T = any> {
   success: boolean;

@@ -99,10 +99,10 @@ router.get('/daily', async (req, res) => {
 router.get('/encoders', async (req, res) => {
   try {
     const { mongodb, sqliteManager, encoderLookup } = getServices();
-    const days = Math.min(parseInt(req.query.days as string) || 7, 365);
+    const days = Math.min(parseInt(req.query.days as string) || 30, 365);
     const encoderId = req.query.encoder_id as string;
-    
-    const mongoPerformance = await mongodb.getEncoderPerformance(encoderId);
+
+    const mongoPerformance = await mongodb.getEncoderPerformance(encoderId, days);
     const sqliteStats = await sqliteManager.getEncoderStats(encoderId, days);
 
     // Get encoder DID keys for lookup
@@ -117,6 +117,7 @@ router.get('/encoders', async (req, res) => {
       return {
         encoder_id: perf._id,
         encoder_name: encoderInfo?.nodeName,
+        hive_account: encoderInfo?.hiveAccount || null,
         jobs_completed: perf.jobs_completed,
         total_encoding_time: Math.round(perf.total_encoding_time || 0),
         average_encoding_time: Math.round(perf.average_encoding_time || 0),
@@ -459,20 +460,34 @@ router.get('/dashboard', async (req, res) => {
       .filter((did): did is string => Boolean(did))
     )];
 
-    // Fetch encoder information for all unique DIDs
-    const encoderInfoMap = await encoderLookup.getMultipleEncoderInfos(encoderDids);
+    // Build video owner/permlink pairs for batch video status fetch
+    const videoPairs = recentJobs
+      .map(job => ({
+        owner: job.metadata?.video_owner || job.owner,
+        permlink: job.metadata?.video_permlink || job.permlink
+      }))
+      .filter((p): p is { owner: string; permlink: string } => Boolean(p.owner && p.permlink));
 
-    // Format recent jobs for dashboard display with encoder info
+    // Fetch encoder info and video statuses in parallel
+    const [encoderInfoMap, videoStatusMap] = await Promise.all([
+      encoderLookup.getMultipleEncoderInfos(encoderDids),
+      mongodb.getVideoEntriesBatch(videoPairs)
+    ]);
+
+    // Format recent jobs for dashboard display with encoder info and video status
     const formattedRecentJobs = recentJobs.map(job => {
       const encoderDid = job.assigned_to || job.encoder_id;
       const encoderInfo = encoderDid ? encoderInfoMap.get(encoderDid) : null;
-      
+      const videoOwner = job.metadata?.video_owner || job.owner || 'Unknown';
+      const videoPermlink = job.metadata?.video_permlink || job.permlink || 'unknown';
+      const videoEntry = videoStatusMap.get(`${videoOwner}/${videoPermlink}`);
+
       return {
         id: job.id,
-        fullId: job.id, // Use UUID job.id instead of MongoDB _id
+        fullId: job.id,
         status: job.status,
-        videoOwner: job.metadata?.video_owner || job.owner || 'Unknown',
-        videoPermlink: job.metadata?.video_permlink || job.permlink || 'unknown',
+        videoOwner,
+        videoPermlink,
         videoSize: job.input?.size || job.input_size || 0,
         videoSizeFormatted: formatFileSize(job.input?.size || job.input_size || 0),
         createdAt: job.created_at,
@@ -483,7 +498,9 @@ router.get('/dashboard', async (req, res) => {
           hiveAccount: encoderInfo.hiveAccount,
           didKey: encoderInfo.didKey
         } : null,
-        progress: job.progress || 0
+        progress: job.progress || 0,
+        videoStatus: videoEntry?.status ?? null,
+        videoPublishDate: videoEntry?.publish_data ?? null
       };
     });
 

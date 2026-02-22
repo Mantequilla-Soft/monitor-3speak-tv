@@ -104,9 +104,9 @@ export class MongoDBConnector {
 
       const collection = this.db.collection('jobs');
       const jobs = await collection
-        .find({ status: "running" })
+        .find({ status: { $in: ["assigned", "running"] } })
         .sort({ created_at: -1 })
-        .limit(10)
+        .limit(50)
         .toArray();
       
       return jobs as unknown as Job[];
@@ -512,7 +512,7 @@ export class MongoDBConnector {
   /**
    * Get encoder performance metrics
    */
-  async getEncoderPerformance(encoderId?: string): Promise<any[]> {
+  async getEncoderPerformance(encoderId?: string, days: number = 7): Promise<any[]> {
     try {
       const collection = this.getJobsCollection();
       if (!collection) {
@@ -535,15 +535,17 @@ export class MongoDBConnector {
           }
         ].filter(encoder => !encoderId || encoder._id === encoderId);
       }
-      
+
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
       const matchStage: any = {
         status: { $in: ['completed', 'complete', 'failed'] }, // Include both completed and failed
         assigned_to: { $exists: true, $ne: null },
         $or: [
-          { completed_at: { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } },
-          { 
+          { completed_at: { $gte: since } },
+          {
             status: 'failed',
-            last_pinged: { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) }
+            last_pinged: { $gte: since }
           }
         ]
       };
@@ -1737,6 +1739,36 @@ export class MongoDBConnector {
       logger.error(`Error checking if video ${owner}/${permlink} needs healing`, error);
       return false;
     }
+  }
+
+  /**
+   * Batch-fetch video statuses from threespeak.videos to avoid N+1 queries
+   */
+  async getVideoEntriesBatch(
+    pairs: { owner: string; permlink: string }[]
+  ): Promise<Map<string, { status: string; publish_data?: Date }>> {
+    const result = new Map<string, { status: string; publish_data?: Date }>();
+    if (!this.client || !this.connected || !this.threespeakDb || pairs.length === 0) {
+      return result;
+    }
+    try {
+      const videosCollection = this.threespeakDb.collection('videos');
+      const docs = await videosCollection
+        .find(
+          { $or: pairs.map(p => ({ owner: p.owner, permlink: p.permlink })) },
+          { projection: { owner: 1, permlink: 1, status: 1, publish_data: 1, _id: 0 } }
+        )
+        .toArray();
+      for (const doc of docs) {
+        result.set(`${doc.owner}/${doc.permlink}`, {
+          status: doc.status,
+          publish_data: doc.publish_data
+        });
+      }
+    } catch (error) {
+      logger.error('Error batch-fetching video entries', error);
+    }
+    return result;
   }
 
   /**

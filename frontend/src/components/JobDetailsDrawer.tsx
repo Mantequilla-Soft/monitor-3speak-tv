@@ -7,7 +7,17 @@ import {
   Speed as SpeedIcon,
   Storage as StorageIcon,
   Timeline as TimelineIcon,
+  OndemandVideo as OndemandVideoIcon,
 } from '@mui/icons-material';
+
+const STATUS_DESCRIPTIONS: Record<string, { label: string; description: string; color: 'info' | 'warning' | 'success' | 'error' | 'default' }> = {
+  assigned:   { label: 'Downloading',            description: 'The encoder node is downloading the video from the IPFS Gateway',  color: 'info' },
+  running:    { label: 'Encoding',               description: 'The video is being encoded by the encoding node',                  color: 'warning' },
+  complete:   { label: 'Complete',               description: 'The video has completed the encoding successfully',                color: 'success' },
+  completed:  { label: 'Complete',               description: 'The video has completed the encoding successfully',                color: 'success' },
+  failed:     { label: 'Failed',                 description: 'The encoding job encountered an error',                           color: 'error' },
+  unassigned: { label: 'Queued',                 description: 'Waiting to be picked up by an encoder node',                     color: 'default' },
+};
 
 interface Job {
   id: string;
@@ -40,16 +50,17 @@ interface Job {
     hiveAccount?: string;
     didKey: string;
   };
+  videoStatus?: string | null;
+  videoPublishDate?: string | null;
 }
 
 interface JobDetailsDrawerProps {
   open: boolean;
   onClose: () => void;
   job: Job | null;
-  onRetry?: (jobId: string) => void;
 }
 
-export function JobDetailsDrawer({ open, onClose, job, onRetry: _onRetry }: JobDetailsDrawerProps) {
+export function JobDetailsDrawer({ open, onClose, job }: JobDetailsDrawerProps) {
   if (!job) return null;
 
   const formatFileSize = (bytes: number): string => {
@@ -87,11 +98,11 @@ export function JobDetailsDrawer({ open, onClose, job, onRetry: _onRetry }: JobD
   const calculateETA = (startDate: string, progress: number): string => {
     if (progress === 0) return 'Calculating...';
     if (progress >= 100) return 'Complete';
-    
+
     const elapsed = new Date().getTime() - new Date(startDate).getTime();
     const totalEstimated = (elapsed / progress) * 100;
     const remaining = totalEstimated - elapsed;
-    
+
     return formatDuration(Math.floor(remaining / 1000));
   };
 
@@ -99,6 +110,76 @@ export function JobDetailsDrawer({ open, onClose, job, onRetry: _onRetry }: JobD
   const videoPermlink = job.metadata?.video_permlink || job.permlink || 'Unknown';
   const progress = job.progress?.pct || 0;
   const fileSize = job.input?.size || job.input_size || 0;
+
+  const isFinalizing = job.status === 'running' && progress >= 90;
+  const statusInfo = isFinalizing
+    ? { label: 'Finalizing & Uploading', description: 'The video is being uploaded to the IPFS server', color: 'success' as const }
+    : STATUS_DESCRIPTIONS[job.status] || { label: job.status, description: '', color: 'default' as const };
+
+  const renderVideoStatusSection = () => {
+    const { videoStatus, videoPublishDate } = job;
+    if (!videoStatus) return null;
+
+    let chipLabel = videoStatus;
+    let chipColor: 'success' | 'info' | 'warning' | 'default' = 'default';
+    let explanation = '';
+
+    if (videoStatus === 'published') {
+      chipLabel = 'Published';
+      chipColor = 'success';
+      explanation = 'The video is live and publicly visible on the Hive blockchain and 3Speak.';
+    } else if (videoStatus === 'scheduled') {
+      chipColor = 'info';
+      if (videoPublishDate) {
+        const d = new Date(videoPublishDate);
+        chipLabel = `Scheduled · ${d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`;
+        explanation = `This video is scheduled to be published on ${d.toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' })}.`;
+      } else {
+        chipLabel = 'Scheduled';
+        explanation = 'This video is queued to be published at a future date.';
+      }
+    } else if (['encoding_ipfs', 'encoding', 'processing'].includes(videoStatus)) {
+      chipLabel = 'Processing';
+      chipColor = 'warning';
+      explanation = 'The video entry on Hive is still being updated with the encoded output.';
+    }
+
+    return (
+      <>
+        <Divider sx={{ my: 3, borderColor: 'rgba(76, 85, 242, 0.1)' }} />
+        <Box sx={{ mb: 3 }}>
+          <Typography variant="overline" sx={{ color: 'text.secondary', fontWeight: 700, fontSize: '0.75rem', letterSpacing: '0.1em', mb: 2, display: 'block' }}>
+            Video Status
+          </Typography>
+          <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 2 }}>
+            <Box
+              sx={{
+                width: 40,
+                height: 40,
+                borderRadius: '10px',
+                background: 'rgba(76, 85, 242, 0.1)',
+                border: '1px solid rgba(76, 85, 242, 0.3)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <OndemandVideoIcon sx={{ color: '#4C55F2', fontSize: 20 }} />
+            </Box>
+            <Box>
+              <Chip label={chipLabel} size="small" color={chipColor} sx={{ fontWeight: 700, mb: 0.75 }} />
+              {explanation && (
+                <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', lineHeight: 1.5 }}>
+                  {explanation}
+                </Typography>
+              )}
+            </Box>
+          </Box>
+        </Box>
+      </>
+    );
+  };
 
   return (
     <Drawer
@@ -159,9 +240,7 @@ export function JobDetailsDrawer({ open, onClose, job, onRetry: _onRetry }: JobD
             sx={{
               color: '#fff',
               backgroundColor: 'rgba(255, 255, 255, 0.1)',
-              '&:hover': {
-                backgroundColor: 'rgba(255, 255, 255, 0.2)',
-              },
+              '&:hover': { backgroundColor: 'rgba(255, 255, 255, 0.2)' },
             }}
           >
             <CloseIcon />
@@ -201,22 +280,63 @@ export function JobDetailsDrawer({ open, onClose, job, onRetry: _onRetry }: JobD
                 Encoder
               </Typography>
               <Box sx={{ mt: 1, display: 'flex', alignItems: 'center', gap: 2 }}>
-                <Box
-                  sx={{
-                    width: 48,
-                    height: 48,
-                    borderRadius: '12px',
-                    background: 'linear-gradient(135deg, #4C55F2 0%, #6B00FF 100%)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: '1rem',
-                    fontWeight: 800,
-                    color: '#fff',
-                  }}
-                >
-                  {job.encoderInfo.nodeName.substring(0, 2).toUpperCase()}
-                </Box>
+                {job.encoderInfo.hiveAccount ? (
+                  <Box sx={{ position: 'relative', width: 48, height: 48, flexShrink: 0 }}>
+                    <Box
+                      component="img"
+                      src={`https://images.hive.blog/u/${job.encoderInfo.hiveAccount}/avatar/large`}
+                      alt={job.encoderInfo.hiveAccount}
+                      sx={{
+                        width: 48,
+                        height: 48,
+                        borderRadius: '12px',
+                        border: '1px solid rgba(76, 85, 242, 0.3)',
+                        objectFit: 'cover',
+                      }}
+                      onError={(e: any) => {
+                        e.target.style.display = 'none';
+                        e.target.nextSibling.style.display = 'flex';
+                      }}
+                    />
+                    <Box
+                      sx={{
+                        width: 48,
+                        height: 48,
+                        borderRadius: '12px',
+                        background: 'linear-gradient(135deg, #4C55F2 0%, #6B00FF 100%)',
+                        display: 'none',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        fontSize: '1rem',
+                        fontWeight: 800,
+                        color: '#fff',
+                        position: 'absolute',
+                        top: 0,
+                        left: 0,
+                      }}
+                    >
+                      {job.encoderInfo.nodeName.substring(0, 2).toUpperCase()}
+                    </Box>
+                  </Box>
+                ) : (
+                  <Box
+                    sx={{
+                      width: 48,
+                      height: 48,
+                      borderRadius: '12px',
+                      background: 'linear-gradient(135deg, #4C55F2 0%, #6B00FF 100%)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      fontSize: '1rem',
+                      fontWeight: 800,
+                      color: '#fff',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {job.encoderInfo.nodeName.substring(0, 2).toUpperCase()}
+                  </Box>
+                )}
                 <Box>
                   <Typography variant="body1" sx={{ fontWeight: 700 }}>
                     {job.encoderInfo.nodeName}
@@ -235,7 +355,7 @@ export function JobDetailsDrawer({ open, onClose, job, onRetry: _onRetry }: JobD
         )}
 
         {/* Progress */}
-        {job.status === 'assigned' || job.status === 'running' ? (
+        {(job.status === 'assigned' || job.status === 'running') ? (
           <>
             <Box sx={{ mb: 3 }}>
               <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}>
@@ -424,18 +544,26 @@ export function JobDetailsDrawer({ open, onClose, job, onRetry: _onRetry }: JobD
           </Box>
         </Box>
 
+        {/* Video Status Section (after File Information) */}
+        {renderVideoStatusSection()}
+
         {/* Status Badge */}
         <Box sx={{ mt: 4, p: 2, background: 'rgba(76, 85, 242, 0.05)', borderRadius: '12px', border: '1px solid rgba(76, 85, 242, 0.1)' }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: statusInfo.description ? 1 : 0 }}>
             <Typography variant="body2" sx={{ fontWeight: 600, color: 'text.secondary' }}>
               Status
             </Typography>
             <Chip
-              label={job.status}
-              color={job.status === 'completed' ? 'success' : job.status === 'failed' ? 'error' : 'primary'}
+              label={statusInfo.label}
+              color={statusInfo.color}
               sx={{ fontWeight: 700, textTransform: 'capitalize' }}
             />
           </Box>
+          {statusInfo.description && (
+            <Typography variant="caption" sx={{ color: 'text.secondary', display: 'block', lineHeight: 1.5 }}>
+              {statusInfo.description}
+            </Typography>
+          )}
         </Box>
       </Box>
     </Drawer>

@@ -347,14 +347,39 @@ router.get('/:id/stats', async (req, res) => {
 /**
  * GET /api/encoders/auth/check
  * Check if user is authenticated
- * @protected Requires admin authentication
  */
-router.get('/auth/check', basicAuthMiddleware, async (req, res) => {
-  const response: ApiResponse = {
-    success: true,
-    data: { authenticated: true }
-  };
-  res.json(response);
+router.get('/auth/check', async (req, res) => {
+  // Check if Authorization header is present and valid
+  const authHeader = req.headers.authorization;
+  
+  if (!authHeader || !authHeader.startsWith('Basic ')) {
+    const response: ApiResponse = {
+      success: true,
+      data: { authenticated: false }
+    };
+    return res.json(response);
+  }
+
+  try {
+    const base64Credentials = authHeader.split(' ')[1];
+    const credentials = Buffer.from(base64Credentials, 'base64').toString('ascii');
+    const [username, password] = credentials.split(':');
+
+    const isValid = username === config.admin.username &&
+                    password === config.admin.password;
+
+    const response: ApiResponse = {
+      success: true,
+      data: { authenticated: isValid }
+    };
+    res.json(response);
+  } catch (error) {
+    const response: ApiResponse = {
+      success: true,
+      data: { authenticated: false }
+    };
+    res.json(response);
+  }
 });
 
 /**

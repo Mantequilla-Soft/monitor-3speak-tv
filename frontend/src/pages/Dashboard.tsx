@@ -7,6 +7,7 @@ import {
   CardContent,
   Chip,
   Alert,
+  CircularProgress,
   Table,
   TableBody,
   TableCell,
@@ -18,12 +19,10 @@ import {
   Link
 } from '@mui/material';
 import {
-  VideoLibrary,
   PlayCircleOutline,
   Computer,
   TrendingUp,
   Refresh as RefreshIcon,
-  AccountCircle,
   Speed,
   HealthAndSafety
 } from '@mui/icons-material';
@@ -50,6 +49,8 @@ interface RecentJob {
   assignedTo?: string;
   encoderInfo?: EncoderInfo;
   progress?: number;
+  videoStatus?: string | null;
+  videoPublishDate?: string | null;
 }
 
 interface EncoderPerformance {
@@ -111,6 +112,7 @@ export function Dashboard() {
     }
   });
   const [error, setError] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [page, setPage] = useState(0);
   const [rowsPerPage, setRowsPerPage] = useState(10);
 
@@ -192,6 +194,36 @@ export function Dashboard() {
     return () => clearInterval(interval);
   }, []);
 
+  const formatPublishDate = (date: string | null | undefined): string => {
+    if (!date) return '';
+    return new Date(date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  };
+
+  const renderVideoStatusChip = (job: RecentJob) => {
+    const { videoStatus, videoPublishDate } = job;
+    if (!videoStatus) {
+      return <Chip label="—" size="small" sx={{ opacity: 0.5 }} />;
+    }
+    if (videoStatus === 'published') {
+      return <Chip label="Published" size="small" color="success" sx={{ fontWeight: 600 }} />;
+    }
+    if (videoStatus === 'scheduled') {
+      const dateStr = formatPublishDate(videoPublishDate);
+      return (
+        <Chip
+          label={dateStr ? `Scheduled · ${dateStr}` : 'Scheduled'}
+          size="small"
+          color="info"
+          sx={{ fontWeight: 600 }}
+        />
+      );
+    }
+    if (['encoding_ipfs', 'encoding', 'processing'].includes(videoStatus)) {
+      return <Chip label="Processing" size="small" color="warning" sx={{ fontWeight: 600 }} />;
+    }
+    return <Chip label={videoStatus} size="small" sx={{ opacity: 0.7 }} />;
+  };
+
   if (error) {
     return (
       <Box sx={{ p: 3 }}>
@@ -256,7 +288,12 @@ export function Dashboard() {
           <Box sx={{ display: 'flex', gap: 2, alignItems: 'center', flexWrap: 'wrap' }}>
             {/* Refresh Button */}
             <IconButton
-              onClick={fetchDashboardData}
+              onClick={async () => {
+                setRefreshing(true);
+                await fetchDashboardData();
+                setRefreshing(false);
+              }}
+              disabled={refreshing}
               sx={{
                 backgroundColor: 'rgba(255, 255, 255, 0.15)',
                 backdropFilter: 'blur(10px)',
@@ -265,25 +302,15 @@ export function Dashboard() {
                 '&:hover': {
                   backgroundColor: 'rgba(255, 255, 255, 0.25)',
                 },
+                '&.Mui-disabled': {
+                  color: 'rgba(255,255,255,0.4)',
+                  borderColor: 'rgba(255,255,255,0.1)',
+                },
               }}
             >
-              <RefreshIcon />
+              {refreshing ? <CircularProgress size={20} color="inherit" /> : <RefreshIcon />}
             </IconButton>
 
-            {/* Profile Icon */}
-            <IconButton
-              sx={{
-                backgroundColor: 'rgba(255, 255, 255, 0.15)',
-                backdropFilter: 'blur(10px)',
-                border: '1px solid rgba(255, 255, 255, 0.2)',
-                color: '#fff',
-                '&:hover': {
-                  backgroundColor: 'rgba(255, 255, 255, 0.25)',
-                },
-              }}
-            >
-              <AccountCircle />
-            </IconButton>
           </Box>
         </Box>
 
@@ -295,17 +322,8 @@ export function Dashboard() {
       </Box>
 
       <Grid container spacing={3}>
-        {/* Modern Metrics Cards with Sparklines */}
-        <Grid item xs={12} sm={6} md={3}>
-          <MetricCard
-            title="Available Jobs"
-            value={dashboardData.availableJobs}
-            icon={<VideoLibrary />}
-            color="primary"
-          />
-        </Grid>
-
-        <Grid item xs={12} sm={6} md={3}>
+        {/* Row 1: 3 Metric Cards */}
+        <Grid item xs={12} sm={4}>
           <MetricCard
             title="Jobs in Progress"
             value={dashboardData.jobsInProgress}
@@ -314,7 +332,7 @@ export function Dashboard() {
           />
         </Grid>
 
-        <Grid item xs={12} sm={6} md={3}>
+        <Grid item xs={12} sm={4}>
           <MetricCard
             title="Active Encoders"
             value={dashboardData.activeEncoders}
@@ -323,7 +341,7 @@ export function Dashboard() {
           />
         </Grid>
 
-        <Grid item xs={12} sm={6} md={3}>
+        <Grid item xs={12} sm={4}>
           <MetricCard
             title="Jobs Today"
             value={dashboardData.jobsCompletedToday}
@@ -332,14 +350,15 @@ export function Dashboard() {
           />
         </Grid>
 
-        <Grid item xs={12} sm={6} md={3}>
+        {/* Row 2: 2 Score Cards */}
+        <Grid item xs={12} sm={6}>
           <Card>
             <CardContent sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <Typography color="text.secondary" gutterBottom variant="body2">
                   Encoder Performance
                 </Typography>
-                <Typography 
+                <Typography
                   variant="h4"
                   sx={{
                     color: dashboardData.encoderPerformance.score >= 80 ? 'success.main' :
@@ -352,25 +371,25 @@ export function Dashboard() {
                   Avg: {Math.floor(dashboardData.encoderPerformance.avgEncodingTime / 60)}m {dashboardData.encoderPerformance.avgEncodingTime % 60}s
                 </Typography>
               </div>
-              <Speed 
-                sx={{ 
+              <Speed
+                sx={{
                   fontSize: 40,
                   color: dashboardData.encoderPerformance.score >= 80 ? 'success.main' :
                          dashboardData.encoderPerformance.score >= 50 ? 'warning.main' : 'error.main'
-                }} 
+                }}
               />
             </CardContent>
           </Card>
         </Grid>
 
-        <Grid item xs={12} sm={6} md={3}>
+        <Grid item xs={12} sm={6}>
           <Card>
             <CardContent sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <div>
                 <Typography color="text.secondary" gutterBottom variant="body2">
                   Gateway Health Score
                 </Typography>
-                <Typography 
+                <Typography
                   variant="h4"
                   sx={{
                     color: dashboardData.gatewayHealthScore.score >= 80 ? 'success.main' :
@@ -383,12 +402,12 @@ export function Dashboard() {
                   {dashboardData.gatewayHealthScore.forcedCount} forced / {dashboardData.gatewayHealthScore.totalChecked}
                 </Typography>
               </div>
-              <HealthAndSafety 
-                sx={{ 
+              <HealthAndSafety
+                sx={{
                   fontSize: 40,
                   color: dashboardData.gatewayHealthScore.score >= 80 ? 'success.main' :
                          dashboardData.gatewayHealthScore.score >= 50 ? 'warning.main' : 'error.main'
-                }} 
+                }}
               />
             </CardContent>
           </Card>
@@ -427,9 +446,9 @@ export function Dashboard() {
                 <Table>
                   <TableHead>
                     <TableRow>
-                      <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Job ID</TableCell>
-                      <TableCell>Status</TableCell>
+                      <TableCell>Job Status</TableCell>
                       <TableCell>Video</TableCell>
+                      <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Video Status</TableCell>
                       <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Size</TableCell>
                       <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>Encoder</TableCell>
                       <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Created</TableCell>
@@ -443,11 +462,6 @@ export function Dashboard() {
                           cursor: 'pointer',
                         }}
                       >
-                        <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
-                          <Typography variant="body2" sx={{ fontFamily: 'monospace', fontSize: '0.8rem', color: 'text.secondary' }}>
-                            {job.fullId}
-                          </Typography>
-                        </TableCell>
                         <TableCell>
                           <Chip
                             label={job.status}
@@ -471,6 +485,9 @@ export function Dashboard() {
                               {job.videoOwner}/{job.videoPermlink}
                             </Typography>
                           </Link>
+                        </TableCell>
+                        <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+                          {renderVideoStatusChip(job)}
                         </TableCell>
                         <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
                           <Typography variant="body2" sx={{ fontSize: '0.875rem' }}>
@@ -574,7 +591,12 @@ export function Dashboard() {
           >
             <SystemStatusStrip
               systems={[
-                { name: 'Gateway API', status: 'connected' },
+                {
+                  name: 'Gateway API',
+                  status: dashboardData.gatewayHealth === 'dead' ? 'disconnected'
+                        : dashboardData.gatewayHealth === 'faulty' ? 'warning'
+                        : 'connected'
+                },
                 { name: 'MongoDB', status: 'connected' },
                 { name: 'WebSocket', status: 'connected' },
               ]}

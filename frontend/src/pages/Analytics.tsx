@@ -22,6 +22,8 @@ import {
   TableCell,
   TableBody,
   Chip,
+  Pagination,
+  Link,
   useTheme,
   useMediaQuery,
 } from '@mui/material';
@@ -46,18 +48,13 @@ interface DailyStatistics {
 interface EncoderStats {
   encoder_id: string;
   encoder_name?: string;
+  hive_account?: string | null;
   jobs_completed: number;
   average_encoding_time: number;
   total_encoding_time: number;
   success_rate: number;
 }
 
-interface EncoderRegistry {
-  did_key: string;
-  node_name: string;
-  hive_account?: string;
-  is_active: boolean;
-}
 
 interface EncoderJobRow {
   id: string;
@@ -95,7 +92,6 @@ export function Analytics() {
 
   const [dailyStats, setDailyStats] = useState<DailyStatistics[]>([]);
   const [encoderStats, setEncoderStats] = useState<EncoderStats[]>([]);
-  const [completedJobsData, setCompletedJobsData] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [timeRange, setTimeRange] = useState<number>(30);
@@ -120,31 +116,20 @@ export function Analytics() {
       setLoading(true);
       setError(null);
 
-      // Calculate date range for filtering
-      const daysAgo = new Date();
-      daysAgo.setDate(daysAgo.getDate() - timeRange);
-      
-      const [dailyResponse, encoderResponse, completedJobsResponse, hiveResponse] = await Promise.all([
+      const [dailyResponse, encoderResponse, hiveResponse] = await Promise.all([
         fetch(`/api/statistics/daily?days=${timeRange}`),
         fetch(`/api/statistics/encoders?days=${timeRange}`),
-        fetch('/api/jobs/completed?limit=10000').catch(() => new Response(JSON.stringify({ success: false }))),
         // Optional endpoint; ignore failure gracefully
         fetch(`/api/statistics/hive-accounts?days=${timeRange}`).catch(() => new Response(JSON.stringify({ success: false }))),
       ]);
 
       const dailyData = await dailyResponse.json();
       const encoderData = await encoderResponse.json();
-      let completedJobsData: any = {};
-      try {
-        completedJobsData = await completedJobsResponse.json();
-      } catch (e) {
-        console.log('Completed jobs not available');
-      }
       let hiveData: any = {};
-      try { 
-        hiveData = await hiveResponse.json(); 
+      try {
+        hiveData = await hiveResponse.json();
       } catch (e) {
-        console.log('Hive rankings endpoint not available');
+        // endpoint unavailable
       }
 
       if (dailyData.success) {
@@ -152,24 +137,7 @@ export function Analytics() {
       }
 
       if (encoderData.success) {
-        console.log(`Encoder stats for last ${timeRange} days:`, encoderData.data);
         setEncoderStats(encoderData.data);
-      } else {
-        console.error('Failed to fetch encoder stats:', encoderData);
-      }
-
-      if (completedJobsData && completedJobsData.success && Array.isArray(completedJobsData.data)) {
-        // Filter jobs by time range
-        const cutoffDate = new Date();
-        cutoffDate.setDate(cutoffDate.getDate() - timeRange);
-        const filteredJobs = completedJobsData.data.filter((job: any) => {
-          const completedDate = job.completed_at ? new Date(job.completed_at) : null;
-          return completedDate && completedDate >= cutoffDate;
-        });
-        console.log(`Filtered ${filteredJobs.length} completed jobs from last ${timeRange} days`);
-        setCompletedJobsData(filteredJobs);
-      } else {
-        setCompletedJobsData([]);
       }
 
       if (hiveData && hiveData.success && Array.isArray(hiveData.data)) {
@@ -181,7 +149,6 @@ export function Analytics() {
       setLastUpdated(new Date());
     } catch (err) {
       setError('Failed to load analytics data');
-      console.error('Error fetching analytics:', err);
     } finally {
       setLoading(false);
     }
@@ -194,11 +161,7 @@ export function Analytics() {
       const res = await fetch(`/api/statistics/encoder-jobs/${encodeURIComponent(encoderId)}?limit=${JOBS_PAGE_SIZE}&offset=${offset}`);
       const data = await res.json();
       if (data.success) {
-        if (offset === 0) {
-          setEncoderJobs(data.data.jobs);
-        } else {
-          setEncoderJobs(prev => [...prev, ...data.data.jobs]);
-        }
+        setEncoderJobs(data.data.jobs);
         setEncoderJobsTotal(data.data.total || 0);
         setJobsOffset(offset);
       } else {
@@ -206,7 +169,6 @@ export function Analytics() {
       }
     } catch (e) {
       setEncoderJobsError('Failed to load encoder jobs');
-      console.error(e);
     } finally {
       setEncoderJobsLoading(false);
     }
@@ -362,7 +324,7 @@ export function Analytics() {
         <>
           {/* KPI Cards */}
           <Grid container spacing={2} sx={{ mt: 2, mb: 4 }}>
-            <Grid item xs={12} sm={6} md={12/5}>
+            <Grid item xs={12} sm={6} md={2.4}>
               <Card sx={{ p: 1.5, background: 'rgba(76,85,242,0.06)', borderRadius: 3 }}>
                 <CardContent>
                   <Typography color="textSecondary" variant="caption">Total Videos (last {timeRange}d)</Typography>
@@ -371,7 +333,7 @@ export function Analytics() {
                 </CardContent>
               </Card>
             </Grid>
-            <Grid item xs={12} sm={6} md={12/5}>
+            <Grid item xs={12} sm={6} md={2.4}>
               <Card sx={{ p: 1.5, background: 'rgba(255,180,68,0.08)', borderRadius: 3 }}>
                 <CardContent>
                   <Typography color="textSecondary" variant="caption">Avg Encoding Time</Typography>
@@ -380,7 +342,7 @@ export function Analytics() {
                 </CardContent>
               </Card>
             </Grid>
-            <Grid item xs={12} sm={6} md={12/5}>
+            <Grid item xs={12} sm={6} md={2.4}>
               <Card sx={{ p: 1.5, background: 'rgba(40,222,137,0.06)', borderRadius: 3 }}>
                 <CardContent>
                   <Typography color="textSecondary" variant="caption">Success Rate</Typography>
@@ -389,7 +351,7 @@ export function Analytics() {
                 </CardContent>
               </Card>
             </Grid>
-            <Grid item xs={12} sm={6} md={12/5}>
+            <Grid item xs={12} sm={6} md={2.4}>
               <Card sx={{ p: 1.5, background: 'rgba(111, 134, 214, 0.08)', borderRadius: 3 }}>
                 <CardContent>
                   <Typography color="textSecondary" variant="caption">Total Encoding Time</Typography>
@@ -398,7 +360,7 @@ export function Analytics() {
                 </CardContent>
               </Card>
             </Grid>
-            <Grid item xs={12} sm={6} md={12/5}>
+            <Grid item xs={12} sm={6} md={2.4}>
               <Card sx={{ p: 1.5, background: 'rgba(107,0,255,0.08)', borderRadius: 3 }}>
                 <CardContent>
                   <Typography color="textSecondary" variant="caption">Active Encoders</Typography>
@@ -425,16 +387,22 @@ export function Analytics() {
                   </TableHead>
                   <TableBody>
                     {encoderStats.map((encoder) => {
-                      // Find encoder info from completed jobs
-                      const jobWithEncoder = completedJobsData.find((job: any) => 
-                        job.assigned_to === encoder.encoder_id || job.encoderInfo?.didKey === encoder.encoder_id
-                      );
-                      const encoderInfo = jobWithEncoder?.encoderInfo;
-                      const nodeName = encoderInfo?.nodeName || encoder.encoder_name || encoder.encoder_id.substring(0, 20) + '...';
-                      const hiveAccount = encoderInfo?.hiveAccount;
-                      
+                      const nodeName = encoder.encoder_name || encoder.encoder_id.substring(0, 20) + '...';
+                      const hiveAccount = encoder.hive_account;
+
                       return (
-                      <TableRow key={encoder.encoder_id}>
+                      <TableRow
+                        key={encoder.encoder_id}
+                        onClick={() => {
+                          setSelectedEncoderId(encoder.encoder_id);
+                          setSelectedEncoderName(nodeName);
+                          setEncoderJobs([]);
+                          setJobsOffset(0);
+                          setJobsOpen(true);
+                          fetchEncoderJobs(encoder.encoder_id, 0);
+                        }}
+                        sx={{ cursor: 'pointer', '&:hover': { backgroundColor: 'rgba(76, 85, 242, 0.06)' } }}
+                      >
                         <TableCell>
                           <Typography variant="body2" sx={{ fontWeight: 600 }}>
                             {nodeName}
@@ -526,58 +494,64 @@ export function Analytics() {
               {encoderJobsError}
             </Alert>
           )}
-          <Table size={isMobile ? 'small' : 'medium'}>
-            <TableHead>
-              <TableRow>
-                <TableCell>Job ID</TableCell>
-                <TableCell>Video</TableCell>
-                <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Status</TableCell>
-                <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Created</TableCell>
-                <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Completed</TableCell>
-                <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>Quality</TableCell>
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {encoderJobs.map((job) => (
-                <TableRow key={job.id}>
-                  <TableCell sx={{ fontFamily: 'monospace' }}>{String(job.id).slice(0, 8)}...</TableCell>
-                  <TableCell>
-                    <Typography variant="body2">
-                      {job.videoOwner}/{job.videoPermlink}
-                    </Typography>
-                  </TableCell>
-                  <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
-                    <Chip size="small" label={job.status} color={job.status === 'complete' || job.status === 'completed' ? 'success' : job.status === 'failed' ? 'error' : 'default'} />
-                  </TableCell>
-                  <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
-                    {job.createdAt ? new Date(job.createdAt).toLocaleString() : '-'}
-                  </TableCell>
-                  <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
-                    {job.completedAt ? new Date(job.completedAt).toLocaleString() : '-'}
-                  </TableCell>
-                  <TableCell sx={{ display: { xs: 'none', lg: 'table-cell' } }}>{job.quality || '-'}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-          {encoderJobsLoading && (
-            <Box sx={{ display: 'flex', justifyContent: 'center', py: 2 }}>
-              <CircularProgress size={24} />
+          {encoderJobsLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+              <CircularProgress size={28} />
             </Box>
+          ) : (
+            <Table size={isMobile ? 'small' : 'medium'}>
+              <TableHead>
+                <TableRow>
+                  <TableCell>Video</TableCell>
+                  <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>Status</TableCell>
+                  <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Created</TableCell>
+                  <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>Completed</TableCell>
+                </TableRow>
+              </TableHead>
+              <TableBody>
+                {encoderJobs.map((job) => (
+                  <TableRow key={job.id}>
+                    <TableCell>
+                      <Link
+                        href={`https://3speak.tv/watch?v=${job.videoOwner}/${job.videoPermlink}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        underline="hover"
+                        sx={{ color: '#4C55F2', fontSize: '0.875rem' }}
+                      >
+                        {job.videoOwner}/{job.videoPermlink}
+                      </Link>
+                    </TableCell>
+                    <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
+                      <Chip size="small" label={job.status} color={job.status === 'complete' || job.status === 'completed' ? 'success' : job.status === 'failed' ? 'error' : 'default'} />
+                    </TableCell>
+                    <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+                      {job.createdAt ? new Date(job.createdAt).toLocaleString() : '-'}
+                    </TableCell>
+                    <TableCell sx={{ display: { xs: 'none', md: 'table-cell' } }}>
+                      {job.completedAt ? new Date(job.completedAt).toLocaleString() : '-'}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
           )}
         </DialogContent>
-        <DialogActions>
-          <Typography variant="caption" sx={{ flexGrow: 1, pl: 2 }}>
-            Showing {encoderJobs.length} of {encoderJobsTotal}
+        <DialogActions sx={{ justifyContent: 'space-between', px: 3, py: 1.5 }}>
+          <Typography variant="caption" color="text.secondary">
+            {encoderJobsTotal} jobs total
           </Typography>
-          <Button
-            variant="outlined"
-            onClick={() => selectedEncoderId && fetchEncoderJobs(selectedEncoderId, jobsOffset + JOBS_PAGE_SIZE)}
-            disabled={encoderJobsLoading || encoderJobs.length >= encoderJobsTotal}
-          >
-            {encoderJobs.length >= encoderJobsTotal ? 'No more' : 'Load more'}
-          </Button>
-          <Button variant="contained" onClick={() => setJobsOpen(false)}>Close</Button>
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <Pagination
+              count={Math.ceil(encoderJobsTotal / JOBS_PAGE_SIZE)}
+              page={Math.floor(jobsOffset / JOBS_PAGE_SIZE) + 1}
+              onChange={(_, page) => selectedEncoderId && fetchEncoderJobs(selectedEncoderId, (page - 1) * JOBS_PAGE_SIZE)}
+              disabled={encoderJobsLoading}
+              size="small"
+              color="primary"
+            />
+            <Button variant="contained" onClick={() => setJobsOpen(false)}>Close</Button>
+          </Box>
         </DialogActions>
       </Dialog>
     </Box>

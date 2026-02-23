@@ -154,7 +154,7 @@ router.get('/completed', async (req, res) => {
     const jobsWithEncoders = jobsWithDurations.map(job => {
       const encoderDid = job.assigned_to || job.encoder_id;
       const encoderInfo = encoderDid ? encoderInfoMap.get(encoderDid) : null;
-      
+
       return {
         ...job,
         encoderInfo: encoderInfo ? {
@@ -164,14 +164,31 @@ router.get('/completed', async (req, res) => {
         } : null
       };
     });
-    
-    // TODO: Get total count for proper pagination
-    const total = jobsWithEncoders.length;
+
+    // Batch-fetch video statuses from threespeak.videos
+    const videoPairs = jobsWithEncoders
+      .map(job => ({ owner: job.metadata?.video_owner, permlink: job.metadata?.video_permlink }))
+      .filter((p): p is { owner: string; permlink: string } => Boolean(p.owner && p.permlink));
+
+    const videoStatusMap = await mongodb.getVideoEntriesBatch(videoPairs);
+
+    const jobsWithVideoStatus = jobsWithEncoders.map(job => {
+      const key = `${job.metadata?.video_owner}/${job.metadata?.video_permlink}`;
+      const videoEntry = videoStatusMap.get(key);
+      return {
+        ...job,
+        videoStatus: videoEntry?.status ?? null,
+        videoPublishDate: videoEntry?.publish_data ?? null
+      };
+    });
+
+    // Get total count for proper pagination
+    const total = await mongodb.getCompletedJobsCount();
     const pages = Math.ceil(total / limit);
 
     const response: PaginatedResponse<any> = {
       success: true,
-      data: jobsWithEncoders,
+      data: jobsWithVideoStatus,
       pagination: {
         page,
         limit,

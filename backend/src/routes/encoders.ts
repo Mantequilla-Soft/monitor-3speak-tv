@@ -18,6 +18,31 @@ function getSQLiteManager(): SQLiteManager {
 }
 
 /**
+ * GET /api/encoders/online
+ * Get all online encoders (last seen within 5 minutes)
+ */
+router.get('/online', async (req, res) => {
+  try {
+    const mongoConnector = MongoDBConnector.getInstance();
+    const onlineNodes = await mongoConnector.getOnlineClusterNodes();
+    
+    const response: ApiResponse = {
+      success: true,
+      data: onlineNodes
+    };
+
+    res.json(response);
+  } catch (error) {
+    logger.error('Error fetching online encoders', error);
+    const response: ApiResponse = {
+      success: false,
+      error: 'Failed to fetch online encoders'
+    };
+    res.status(500).json(response);
+  }
+});
+
+/**
  * GET /api/encoders
  * Get all registered encoders with their last activity
  */
@@ -314,6 +339,91 @@ router.get('/:id/stats', async (req, res) => {
     const response: ApiResponse = {
       success: false,
       error: 'Failed to fetch encoder stats'
+    };
+    res.status(500).json(response);
+  }
+});
+
+/**
+ * GET /api/encoders/auth/check
+ * Check if user is authenticated
+ */
+router.get('/auth/check', async (req, res) => {
+  // Check if Authorization header is present and valid
+  const authHeader = req.headers.authorization;
+  
+  if (!authHeader || !authHeader.startsWith('Basic ')) {
+    const response: ApiResponse = {
+      success: true,
+      data: { authenticated: false }
+    };
+    return res.json(response);
+  }
+
+  try {
+    const base64Credentials = authHeader.split(' ')[1];
+    const credentials = Buffer.from(base64Credentials, 'base64').toString('ascii');
+    const [username, password] = credentials.split(':');
+
+    const isValid = username === config.admin.username &&
+                    password === config.admin.password;
+
+    const response: ApiResponse = {
+      success: true,
+      data: { authenticated: isValid }
+    };
+    res.json(response);
+  } catch (error) {
+    const response: ApiResponse = {
+      success: true,
+      data: { authenticated: false }
+    };
+    res.json(response);
+  }
+});
+
+/**
+ * POST /api/encoders/:didKey/ban
+ * Update encoder banned status in MongoDB cluster_nodes
+ * @protected Requires admin authentication
+ */
+router.post('/:didKey/ban', basicAuthMiddleware, async (req, res) => {
+  try {
+    const mongoConnector = MongoDBConnector.getInstance();
+    const { didKey } = req.params;
+    const { banned } = req.body;
+
+    // Validate banned field
+    if (typeof banned !== 'boolean') {
+      const response: ApiResponse = {
+        success: false,
+        error: 'banned field is required and must be a boolean'
+      };
+      return res.status(400).json(response);
+    }
+
+    // Update the banned status
+    const success = await mongoConnector.updateEncoderBannedStatus(didKey, banned);
+
+    if (!success) {
+      const response: ApiResponse = {
+        success: false,
+        error: 'Encoder not found in cluster_nodes'
+      };
+      return res.status(404).json(response);
+    }
+
+    const response: ApiResponse = {
+      success: true,
+      message: `Encoder ${banned ? 'banned' : 'unbanned'} successfully`
+    };
+
+    res.json(response);
+  } catch (error) {
+    logger.error(`Error updating banned status for encoder ${req.params.didKey}`, error);
+    const response: ApiResponse = {
+      success: false,
+      error: 'Failed to update encoder banned status'
     };
     res.status(500).json(response);
   }

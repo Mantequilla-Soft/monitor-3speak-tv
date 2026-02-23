@@ -162,6 +162,11 @@ export interface EncoderStats {
   total_encoding_time: number;
 }
 
+export interface VideoEntry {
+  status: string;
+  publishDate?: Date;
+}
+
 // API Response types
 export interface ApiResponse<T = any> {
   success: boolean;
@@ -307,6 +312,33 @@ export interface AidCompleteJobResponse {
   job_id?: string;
   completed_at?: Date;
   message?: string;
+  error?: string;
+  code?: string;
+}
+
+export interface AidGetJobRequest {
+  job_id: string;
+}
+
+export interface AidGetJobResponse {
+  success: boolean;
+  job?: {
+    id: string;
+    status: string;
+    assigned_to: string | null;
+    is_owned_by_requester: boolean;
+    created_at: Date;
+    assigned_date?: Date;
+    progress?: any;
+    metadata: {
+      video_owner: string;
+      video_permlink: string;
+    };
+    input: {
+      uri: string;
+      size: number;
+    };
+  };
   error?: string;
   code?: string;
 }

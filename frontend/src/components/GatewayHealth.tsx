@@ -28,7 +28,6 @@ interface GatewayHealthStatus {
 export function GatewayHealth() {
   const [healthStatus, setHealthStatus] = useState<GatewayHealthStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
 
   // Fetch basic health status
   const fetchHealthStatus = async () => {
@@ -39,7 +38,7 @@ export function GatewayHealth() {
       
       if (result.success) {
         setHealthStatus(result.data);
-        setLastUpdate(new Date());
+        
       } else {
         setError(result.error || 'Failed to fetch gateway health');
       }

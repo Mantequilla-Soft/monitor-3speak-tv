@@ -684,7 +684,7 @@ export function Jobs() {
                               </Box>
                             </Box>
                           ) : (
-                            <Tooltip title={job.assigned_to || ''} arrow placement="auto">
+                            <Tooltip title={job.assigned_to || ''} arrow placement="top">
                               <Typography variant="caption" sx={{ color: 'text.secondary', cursor: 'help' }}>
                                 {job.assigned_to ? job.assigned_to.substring(0, 20) + '...' : 'N/A'}
                               </Typography>
@@ -733,7 +733,7 @@ export function Jobs() {
                           </Box>
                         </TableCell>
                         <TableCell>
-                          <Tooltip title={statusInfo.description} arrow placement="auto">
+                          <Tooltip title={statusInfo.description} arrow placement="top">
                             <Box>
                               <Chip
                                 label={statusInfo.label}

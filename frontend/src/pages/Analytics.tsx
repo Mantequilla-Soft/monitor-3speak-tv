@@ -68,27 +68,9 @@ interface EncoderJobRow {
   quality?: string;
 }
 
-interface HiveRanking {
-  username: string;
-  total_videos: number;
-  avg_time?: number;
-  success_rate?: number; // 0-1
-}
-
-const QUALITY_COLORS: Record<string, string> = {
-  '240p': '#8884d8',
-  '360p': '#7aaef7',
-  '480p': '#82ca9d',
-  '720p': '#ffc658',
-  '1080p': '#ff8042',
-  'hls': '#4fc3f7',
-  'source': '#0088fe',
-};
-
 export function Analytics() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
-  const isTablet = useMediaQuery(theme.breakpoints.down('md'));
 
   const [dailyStats, setDailyStats] = useState<DailyStatistics[]>([]);
   const [encoderStats, setEncoderStats] = useState<EncoderStats[]>([]);
@@ -98,7 +80,6 @@ export function Analytics() {
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
   // Hive rankings
-  const [hiveRankings, setHiveRankings] = useState<HiveRanking[]>([]);
 
   // Encoder jobs dialog state
   const [jobsOpen, setJobsOpen] = useState(false);
@@ -116,21 +97,13 @@ export function Analytics() {
       setLoading(true);
       setError(null);
 
-      const [dailyResponse, encoderResponse, hiveResponse] = await Promise.all([
+      const [dailyResponse, encoderResponse] = await Promise.all([
         fetch(`/api/statistics/daily?days=${timeRange}`),
         fetch(`/api/statistics/encoders?days=${timeRange}`),
-        // Optional endpoint; ignore failure gracefully
-        fetch(`/api/statistics/hive-accounts?days=${timeRange}`).catch(() => new Response(JSON.stringify({ success: false }))),
       ]);
 
       const dailyData = await dailyResponse.json();
       const encoderData = await encoderResponse.json();
-      let hiveData: any = {};
-      try {
-        hiveData = await hiveResponse.json();
-      } catch (e) {
-        // endpoint unavailable
-      }
 
       if (dailyData.success) {
         setDailyStats(dailyData.data);
@@ -140,11 +113,6 @@ export function Analytics() {
         setEncoderStats(encoderData.data);
       }
 
-      if (hiveData && hiveData.success && Array.isArray(hiveData.data)) {
-        setHiveRankings(hiveData.data as HiveRanking[]);
-      } else {
-        setHiveRankings([]);
-      }
 
       setLastUpdated(new Date());
     } catch (err) {
@@ -211,10 +179,6 @@ export function Analytics() {
     });
   });
 
-  const qualityChartData = Object.entries(qualityDistribution).map(([quality, count]) => ({
-    name: quality,
-    value: count,
-  }));
 
   // Format daily stats for line chart
   const dailyChartData = [...dailyStats].reverse().map(day => ({

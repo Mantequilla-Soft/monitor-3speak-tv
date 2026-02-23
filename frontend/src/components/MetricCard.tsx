@@ -44,7 +44,7 @@ const colorMap = {
   },
 };
 
-export function MetricCard({ title, value, icon, color, sparklineData, trend }: MetricCardProps) {
+export function MetricCard({ title, value, icon, color, sparklineData }: MetricCardProps) {
   const colors = colorMap[color];
   
   // Generate sparkline data if not provided
